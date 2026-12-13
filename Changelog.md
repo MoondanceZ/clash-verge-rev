@@ -38,6 +38,9 @@
 <details>
 <summary><strong> ✨ 新增功能 </strong></summary>
 
+**🖥️ Windows**
+
+- Windows：新增「流量」页面，按日期、应用和访问地址查看代理与直连的上传和下载用量
 
 </details>
 

@@ -472,6 +472,9 @@ fn table_effect(result: &Result<()>) -> TableEffect<'_> {
 
 #[tracing::instrument(skip_all, level = "info", fields(route = tracing::field::Empty))]
 pub async fn apply() -> Result<()> {
+    if cfg!(feature = "traffic-preview") {
+        return Ok(());
+    }
     let running_mode = CoreManager::global().get_running_mode();
     let verge = Config::verge().await.latest_arc();
     let route = proxy_backend_route(cfg!(target_os = "macos"), &running_mode);
@@ -508,6 +511,9 @@ pub async fn apply() -> Result<()> {
 }
 
 pub async fn clear() -> Result<()> {
+    if cfg!(feature = "traffic-preview") {
+        return Ok(());
+    }
     let result = clear_with_retry().await;
     // Clear failures must be filed even when a restart aborts before apply.
     settle_table(
@@ -573,6 +579,9 @@ async fn clear_inner() -> Result<()> {
 }
 
 pub async fn refresh_guard() -> Result<()> {
+    if cfg!(feature = "traffic-preview") {
+        return Ok(());
+    }
     let (generation, _drained) = SERVICE_PROXY_OPERATIONS
         .cancel_and_drain(|| Sysopt::global().stop_proxy_guard())
         .await;

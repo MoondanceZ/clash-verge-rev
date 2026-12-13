@@ -314,8 +314,13 @@ impl Tray {
             |(main, rest)| format!("{main}+{}", rest.split('.').next().unwrap_or("")),
         );
 
+        let name = if cfg!(feature = "traffic-preview") {
+            "Clash Verge · Traffic Preview"
+        } else {
+            "Clash Verge"
+        };
         let tooltip = format!(
-            "Clash Verge {}\n{}: {}\n{}: {}\n{}: {}",
+            "{name} {}\n{}: {}\n{}: {}\n{}: {}",
             reassembled_version,
             sys_proxy_text,
             switch_str(system_proxy),

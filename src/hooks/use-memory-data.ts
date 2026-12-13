@@ -1,5 +1,6 @@
 import { MihomoWebSocket } from 'tauri-plugin-mihomo-api'
 
+import { useObservedCore } from './use-observed-core'
 import { useMihomoWsSubscription } from './use-mihomo-ws-subscription'
 
 export interface IMemoryUsageItem {
@@ -30,7 +31,8 @@ const shouldSkipDuplicateMemory = (memory: IMemoryUsageItem) => {
 }
 
 export const useMemoryData = (options?: { enabled?: boolean }) => {
-  const enabled = options?.enabled ?? true
+  const live = useObservedCore(options?.enabled ?? true)
+  const enabled = !live && (options?.enabled ?? true)
 
   const { response, refresh } = useMihomoWsSubscription<IMemoryUsageItem>({
     storageKey: 'mihomo_memory_date',
@@ -59,5 +61,8 @@ export const useMemoryData = (options?: { enabled?: boolean }) => {
     }),
   })
 
-  return { response, refreshGetClashMemory: refresh }
+  return {
+    response: live ? { ...response, data: { inuse: live.inuse } } : response,
+    refreshGetClashMemory: refresh,
+  }
 }

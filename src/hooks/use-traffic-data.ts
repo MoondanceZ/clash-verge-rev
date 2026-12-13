@@ -1,5 +1,6 @@
 import { MihomoWebSocket, Traffic } from 'tauri-plugin-mihomo-api'
 
+import { useObservedCore } from './use-observed-core'
 import { useMihomoWsSubscription } from './use-mihomo-ws-subscription'
 import { useTrafficMonitorEnhanced } from './use-traffic-monitor'
 
@@ -26,7 +27,8 @@ const shouldSkipDuplicateTraffic = (traffic: Traffic) => {
 }
 
 export const useTrafficData = (options?: { enabled?: boolean }) => {
-  const enabled = options?.enabled ?? true
+  const live = useObservedCore(options?.enabled ?? true)
+  const enabled = !live && (options?.enabled ?? true)
 
   const {
     graphData: { appendData },
@@ -59,5 +61,8 @@ export const useTrafficData = (options?: { enabled?: boolean }) => {
     }),
   })
 
-  return { response, refreshGetClashTraffic: refresh }
+  return {
+    response: live ? { ...response, data: live } : response,
+    refreshGetClashTraffic: refresh,
+  }
 }

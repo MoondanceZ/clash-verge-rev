@@ -80,6 +80,9 @@ mod app_init {
 
     /// Setup deep link handling
     pub fn setup_deep_links(app: &tauri::App) {
+        if cfg!(feature = "traffic-preview") {
+            return;
+        }
         #[cfg(any(target_os = "linux", all(debug_assertions, windows)))]
         {
             logging!(debug, Type::Setup, "注册深层链接...");

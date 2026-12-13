@@ -38,6 +38,14 @@ pub(super) async fn apply_verge_patch_locked(
     patch: &IVerge,
     not_save_file: bool,
 ) -> Result<()> {
+    if cfg!(feature = "traffic-preview")
+        && (patch.enable_system_proxy == Some(true)
+            || patch.enable_tun_mode == Some(true)
+            || patch.enable_external_controller == Some(true)
+            || patch.enable_auto_launch == Some(true))
+    {
+        anyhow::bail!("System proxy, TUN, TCP control and autostart are disabled in the isolated preview");
+    }
     super::executor::apply(
         _config_write,
         super::executor::Patch::Verge {

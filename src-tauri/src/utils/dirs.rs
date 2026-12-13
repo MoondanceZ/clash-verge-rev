@@ -13,7 +13,9 @@ pub static APP_ID: &str = "io.github.clash-verge-rev.clash-verge-rev";
 #[cfg(not(feature = "verge-dev"))]
 pub static BACKUP_DIR: &str = "clash-verge-rev-backup";
 
-#[cfg(feature = "verge-dev")]
+#[cfg(feature = "traffic-preview")]
+pub static APP_ID: &str = "io.github.clash-verge-rev.traffic-preview";
+#[cfg(all(feature = "verge-dev", not(feature = "traffic-preview")))]
 pub static APP_ID: &str = "io.github.clash-verge-rev.clash-verge-rev.dev";
 #[cfg(feature = "verge-dev")]
 pub static BACKUP_DIR: &str = "clash-verge-rev-backup-dev";

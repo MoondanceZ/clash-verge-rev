@@ -1,0 +1,12 @@
+{
+  "identifier": "io.github.clash-verge-rev.traffic-preview",
+  "productName": "Clash Verge Traffic Preview",
+  "build": {
+    "frontendDist": "../target/traffic-web",
+    "beforeBuildCommand": "pnpm exec vite build --outDir ../target/traffic-web"
+  },
+  "bundle": {
+    "active": false,
+    "createUpdaterArtifacts": false
+  }
+}

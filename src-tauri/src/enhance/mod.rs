@@ -871,6 +871,25 @@ async fn apply_dns_settings(config: Mapping, enable_dns_settings: bool) -> (Mapp
     (config, Mapping::new())
 }
 
+#[cfg(windows)]
+fn with_traffic_process_default(mut config: Mapping) -> Mapping {
+    config.entry(Value::from("find-process-mode")).or_insert(Value::from("always"));
+    config
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn traffic_process_lookup_respects_profile() {
+    let key = Value::from("find-process-mode");
+    let mut config = with_traffic_process_default(Mapping::new());
+    assert_eq!(config.get(&key), Some(&Value::from("always")));
+    for mode in ["off", "strict", "always"] {
+        config.insert(key.clone(), Value::from(mode));
+        config = with_traffic_process_default(config);
+        assert_eq!(config.get(&key), Some(&Value::from(mode)));
+    }
+}
+
 /// Returns the enhanced profile, its original keys, script logs, and DNS override decision.
 pub async fn enhance(
     profiles: &IProfiles,
@@ -962,6 +981,10 @@ pub async fn enhance(
     let config = ensure_lan_bind_address(config);
 
     let config = cleanup_proxy_groups(config);
+    // Resolve the owner while the socket is live, before a short flow can close.
+    // Respect explicit profile / script choices and never write to the subscription.
+    #[cfg(windows)]
+    let config = with_traffic_process_default(config);
     let config = use_sort(config);
 
     let mut exists_keys_set = HashSet::new();

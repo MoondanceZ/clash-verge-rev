@@ -40,7 +40,9 @@ pub(crate) fn init_work_dir_and_logger() -> anyhow::Result<()> {
 
 pub(crate) fn resolve_setup_sync() {
     AsyncHandler::spawn(|| async {
-        AsyncHandler::spawn_blocking(init_scheme);
+        if !cfg!(feature = "traffic-preview") {
+            AsyncHandler::spawn_blocking(init_scheme);
+        }
         AsyncHandler::spawn_blocking(server::embed_server);
         #[cfg(target_os = "linux")]
         AsyncHandler::spawn_blocking(watch_linux_theme_changed);
@@ -63,6 +65,8 @@ async fn resolve_setup() {
     init_startup_script().await;
     init_service_manager().await;
     let config_initialized = init_verge_config_before_window().await;
+    #[cfg(windows)]
+    logging_error!(Type::Setup, crate::core::traffic::start());
     init_window().await;
     feat::reconcile_startup_tun_availability().await;
     init_resources().await;
@@ -167,6 +171,9 @@ async fn init_auto_backup() {
 }
 
 async fn init_silent_updater() {
+    if cfg!(feature = "traffic-preview") {
+        return;
+    }
     use crate::core::SilentUpdater;
     use crate::core::handle::Handle;
 
@@ -221,6 +228,10 @@ async fn init_service_manager() {
 }
 
 async fn init_core_manager() -> bool {
+    #[cfg(windows)]
+    if crate::core::traffic::observing_existing_core() {
+        return false;
+    }
     match CoreManager::global().init().await {
         Ok(initialized) => initialized,
         Err(error) => {

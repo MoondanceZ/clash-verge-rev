@@ -81,7 +81,11 @@ pub async fn build_new_window() -> Result<WebviewWindow, String> {
         "main", /* the unique window label */
         tauri::WebviewUrl::App(start_page.into()),
     )
-    .title("Clash Verge")
+    .title(if cfg!(feature = "traffic-preview") {
+        "Clash Verge · Traffic Preview"
+    } else {
+        "Clash Verge"
+    })
     .center()
     .decorations(DEFAULT_DECORATIONS)
     .fullscreen(false)
