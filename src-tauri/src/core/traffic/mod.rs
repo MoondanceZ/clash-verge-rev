@@ -1,19 +1,20 @@
 mod owners;
+mod store;
 
 use super::{handle::Handle, owner_identity};
 use crate::utils::dirs;
 use anyhow::{Context, Result};
 use chrono::Utc;
 use owners::Owners;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use std::{
-    collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
+    collections::{BTreeMap, BTreeSet, HashMap},
+    path::Path,
     time::Duration,
 };
 use tauri_plugin_mihomo::models::{Connection, Connections};
 
-#[derive(Debug, Default, Clone, Copy, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Default, Clone, Copy, Serialize, PartialEq)]
 struct Usage {
     upload: u64,
     download: u64,
@@ -35,15 +36,16 @@ impl Usage {
 
 type Totals = BTreeMap<String, Usage>;
 
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Default, PartialEq, Serialize)]
 struct Day {
-    #[serde(default)]
+    #[serde(skip)]
+    changes: BTreeSet<(bool, String, String)>,
     unclassified: Usage,
     proxy: Totals,
     direct: Totals,
-    #[serde(default, rename = "proxyHosts")]
+    #[serde(rename = "proxyHosts")]
     proxy_hosts: BTreeMap<String, Totals>,
-    #[serde(default, rename = "directHosts")]
+    #[serde(rename = "directHosts")]
     direct_hosts: BTreeMap<String, Totals>,
 }
 
@@ -93,7 +95,13 @@ struct Baseline {
 }
 
 impl Day {
+    fn mark_changed(&mut self, proxy: bool, app: &str, host: &str) {
+        self.changes.insert((proxy, app.to_owned(), String::new()));
+        self.changes.insert((proxy, app.to_owned(), host.to_owned()));
+    }
+
     fn charge(&mut self, proxy: bool, app: &str, host: &str, delta: Usage) {
+        self.mark_changed(proxy, app, host);
         let (apps, hosts) = if proxy {
             (&mut self.proxy, &mut self.proxy_hosts)
         } else {
@@ -134,6 +142,7 @@ impl Day {
         if by_host.is_empty() {
             hosts.remove(UNKNOWN);
         }
+        self.mark_changed(entry.proxy, UNKNOWN, &entry.host);
         self.charge(entry.proxy, app, &entry.host, delta);
     }
 }
@@ -167,7 +176,7 @@ impl Counter {
         }
     }
 
-    fn sample(&mut self, connections: Vec<Connection>, total: Usage, day: &mut Day) -> bool {
+    fn sample(&mut self, connections: Vec<Connection>, total: Usage, day: &mut Day) {
         if let Some(old) = self.core
             && total.upload >= old.upload
             && total.download >= old.download
@@ -181,7 +190,6 @@ impl Counter {
         self.core = Some(total);
         let mut next = HashMap::with_capacity(connections.len());
         let mut owners = Owners::default();
-        let mut dirty = false;
         for c in connections {
             if c.id.is_empty() || next.contains_key(&c.id) {
                 continue;
@@ -224,7 +232,6 @@ impl Counter {
                     if row.pending != Usage::default() {
                         day.identify(&row, &app);
                         row.pending = Usage::default();
-                        dirty = true;
                     }
                     row.app = Some(app);
                 }
@@ -241,7 +248,6 @@ impl Counter {
                 }
                 day.charge(proxy, row.app.as_deref().unwrap_or(UNKNOWN), &host, delta);
                 self.segment.attributed.add(delta);
-                dirty = true;
             }
             next.insert(c.id, row);
         }
@@ -256,61 +262,103 @@ impl Counter {
             upload: measured.upload.saturating_sub(attributed.upload),
             download: measured.download.saturating_sub(attributed.download),
         });
-        dirty |= day.unclassified != gap;
         day.unclassified = gap;
-        dirty
     }
 }
 
-fn write_json(path: &Path, value: &impl Serialize) -> Result<()> {
-    let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, serde_json::to_vec(value)?)?;
-    std::fs::rename(tmp, path)?;
-    Ok(())
-}
-
-#[derive(Default)]
 struct Ledger {
+    store: store::Store,
+    dates: BTreeSet<String>,
     date: String,
     day: Day,
-    dirty: bool,
+    saved_gap: Usage,
     counter: Counter,
+    status: serde_json::Value,
+    save_failed: bool,
 }
 
 impl Ledger {
-    fn flush(&mut self, folder: &Path) -> Result<()> {
-        if self.dirty {
-            write_json(&folder.join(format!("{}.json", self.date)), &self.day)?;
-            self.dirty = false;
-        }
+    fn open(folder: &Path) -> Result<Self> {
+        let store = store::Store::open(folder)?;
+        Ok(Self {
+            dates: store.dates()?,
+            store,
+            date: String::new(),
+            day: Day::default(),
+            saved_gap: Usage::default(),
+            counter: Counter::default(),
+            status: serde_json::Value::Null,
+            save_failed: false,
+        })
+    }
+
+    fn flush(&mut self) -> Result<()> {
+        let gap_changed = self.saved_gap != self.day.unclassified;
+        let result = self.store.save(&self.date, &mut self.day, gap_changed);
+        self.save_failed = result.is_err();
+        result?;
+        self.saved_gap = self.day.unclassified;
         Ok(())
     }
 
-    fn record(
-        &mut self,
-        folder: &Path,
-        date: String,
-        connections: Vec<Connection>,
-        total: Usage,
-        publish: bool,
-    ) -> Result<()> {
+    fn record(&mut self, date: String, connections: Vec<Connection>, total: Usage) -> Result<()> {
         if self.date != date {
-            self.flush(folder)?;
-            let file = folder.join(format!("{date}.json"));
-            self.day = match std::fs::read(&file) {
-                Ok(bytes) => serde_json::from_slice(&bytes)?,
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Day::default(),
-                Err(e) => return Err(e.into()),
-            };
+            self.flush()?;
+            self.day = self.store.read(&date)?;
+            self.saved_gap = self.day.unclassified;
+            self.dates.insert(date.clone());
             self.date = date;
             self.counter.new_day(&self.day);
-            self.dirty = true;
         }
-        self.dirty |= self.counter.sample(connections, total, &mut self.day);
-        if publish {
-            self.flush(folder)?;
-        }
+        self.counter.sample(connections, total, &mut self.day);
         Ok(())
+    }
+
+    fn read(&self, name: &str) -> Result<serde_json::Value> {
+        if name == "status" {
+            let mut status = self.status.clone();
+            if self.save_failed {
+                status["message"] = "统计保存失败，正在重试".into();
+            }
+            return Ok(status);
+        }
+        anyhow::ensure!(store::valid_date(name), "Invalid traffic date");
+        if name == self.date {
+            return Ok(serde_json::to_value(&self.day)?);
+        }
+        Ok(serde_json::to_value(self.store.read(name)?)?)
+    }
+}
+
+static LEDGER: parking_lot::Mutex<Option<Ledger>> = parking_lot::Mutex::new(None);
+
+pub(crate) fn read(name: &str) -> Result<serde_json::Value> {
+    LEDGER
+        .lock()
+        .as_ref()
+        .context("Traffic database unavailable")?
+        .read(name)
+}
+
+pub(crate) fn shutdown() {
+    if let Some(mut ledger) = LEDGER.lock().take() {
+        let _ = ledger.flush();
+    }
+}
+
+fn flush() {
+    if let Some(ledger) = LEDGER.lock().as_mut() {
+        let _ = ledger.flush();
+    }
+}
+
+async fn persist() {
+    let mut timer = tokio::time::interval(Duration::from_secs(5));
+    timer.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+    timer.tick().await;
+    loop {
+        timer.tick().await;
+        let _ = tauri::async_runtime::spawn_blocking(flush).await;
     }
 }
 
@@ -373,24 +421,15 @@ impl Source {
     }
 }
 
-async fn collect(folder: PathBuf) {
-    let mut ledger = Ledger::default();
+async fn collect() {
     let mut source = None;
     let mut last: Option<(std::time::Instant, u64, u64)> = None;
-    let mut dates = std::collections::BTreeSet::new();
-    if let Ok(entries) = std::fs::read_dir(&folder) {
-        for entry in entries.flatten() {
-            let path = entry.path();
-            if path.extension().is_some_and(|ext| ext == "json")
-                && let Some(name) = path.file_stem().and_then(|value| value.to_str())
-                && chrono::NaiveDate::parse_from_str(name, "%Y-%m-%d").is_ok()
-            {
-                dates.insert(name.to_owned());
-            }
-        }
-    }
     let mut next_publish = std::time::Instant::now();
-    while !Handle::global().is_exiting() {
+    loop {
+        if Handle::global().is_exiting() {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            continue;
+        }
         let result: Result<_> = async {
             if source.is_none() {
                 source = Some(Source::connect()?);
@@ -400,77 +439,77 @@ async fn collect(folder: PathBuf) {
             Ok((snapshot, matches!(input, Source::Existing(_))))
         }
         .await;
-        let publish = std::time::Instant::now() >= next_publish;
-        let mut active = 0;
-        let mut live = None;
-        let mut existing = false;
-        let now = Utc::now();
-        let message = match result {
-            Ok((snapshot, attached)) => {
-                if attached && publish {
-                    let instant = std::time::Instant::now();
-                    let up = snapshot.upload_total;
-                    let down = snapshot.download_total;
-                    if let Some((time, prev_up, prev_down)) = last {
-                        let seconds = instant.duration_since(time).as_secs_f64().max(0.001);
-                        live = Some(serde_json::json!({
-                            "up": (up.saturating_sub(prev_up) as f64 / seconds).round(),
-                            "down": (down.saturating_sub(prev_down) as f64 / seconds).round(),
-                            "upTotal": up, "downTotal": down, "inuse": snapshot.memory
-                        }));
+        let delay = {
+            let mut guard = LEDGER.lock();
+            let Some(ledger) = guard.as_mut() else { return };
+            let publish = std::time::Instant::now() >= next_publish;
+            let mut active = 0;
+            let mut live = None;
+            let mut existing = false;
+            let now = Utc::now();
+            let message = match result {
+                Ok((snapshot, attached)) => {
+                    if attached && publish {
+                        let instant = std::time::Instant::now();
+                        let up = snapshot.upload_total;
+                        let down = snapshot.download_total;
+                        if let Some((time, prev_up, prev_down)) = last {
+                            let seconds = instant.duration_since(time).as_secs_f64().max(0.001);
+                            live = Some(serde_json::json!({
+                                "up": (up.saturating_sub(prev_up) as f64 / seconds).round(),
+                                "down": (down.saturating_sub(prev_down) as f64 / seconds).round(),
+                                "upTotal": up, "downTotal": down, "inuse": snapshot.memory
+                            }));
+                        }
+                        last = Some((instant, up, down));
                     }
-                    last = Some((instant, up, down));
+                    let total = Usage {
+                        upload: snapshot.upload_total,
+                        download: snapshot.download_total,
+                    };
+                    let connections = snapshot.connections.unwrap_or_default();
+                    existing = attached;
+                    active = connections.len();
+                    let date = (now + chrono::Duration::hours(8)).date_naive().to_string();
+                    if ledger.record(date, connections, total).is_ok() {
+                        ""
+                    } else {
+                        "统计文件读写失败，请检查目录权限和磁盘空间"
+                    }
                 }
-                let total = Usage {
-                    upload: snapshot.upload_total,
-                    download: snapshot.download_total,
-                };
-                let connections = snapshot.connections.unwrap_or_default();
-                existing = attached;
-                active = connections.len();
-                let date = (now + chrono::Duration::hours(8)).date_naive().to_string();
-                if ledger
-                    .record(&folder, date.clone(), connections, total, publish)
-                    .is_ok()
-                {
-                    dates.insert(date);
-                    ""
-                } else {
-                    "统计文件读写失败，请检查目录权限和磁盘空间"
+                Err(_) => {
+                    source = None;
+                    last = None;
+                    ledger.counter = Counter::default();
+                    "等待本机内核，正在重连"
                 }
+            };
+            if publish || !message.is_empty() {
+                next_publish = std::time::Instant::now() + Duration::from_secs(1);
+                ledger.status = serde_json::json!({"at": now.timestamp_millis(), "active":active, "message":message,"existing":existing, "dates":ledger.dates, "live":live});
             }
-            Err(_) => {
-                source = None;
-                last = None;
-                ledger.counter = Counter::default();
-                let _ = ledger.flush(&folder);
-                "等待本机内核，正在重连"
+            // Increase resolution for short flows without multiplying disk writes.
+            if !message.is_empty() {
+                3000
+            } else if active > 500 {
+                500
+            } else if active > 150 {
+                250
+            } else {
+                125
             }
-        };
-        if publish || !message.is_empty() {
-            next_publish = std::time::Instant::now() + Duration::from_secs(1);
-            let status = serde_json::json!({"at": now.timestamp_millis(), "active":active, "message":message,"existing":existing, "dates":dates, "live":live});
-            let _ = write_json(&folder.join("status.json"), &status);
-        }
-        // Increase resolution for short flows without multiplying disk writes.
-        let delay = if !message.is_empty() {
-            3000
-        } else if active > 500 {
-            500
-        } else if active > 150 {
-            250
-        } else {
-            125
         };
         tokio::time::sleep(Duration::from_millis(delay)).await;
     }
-    let _ = ledger.flush(&folder);
 }
 
 pub(crate) fn start() -> Result<()> {
     let folder = dirs::app_home_dir()?.join("traffic");
     std::fs::create_dir_all(&folder)?;
-    tauri::async_runtime::spawn(collect(folder));
+    let ledger = Ledger::open(&folder)?;
+    *LEDGER.lock() = Some(ledger);
+    tauri::async_runtime::spawn(persist());
+    tauri::async_runtime::spawn(collect());
     Ok(())
 }
 
@@ -496,8 +535,9 @@ mod tests {
     }
 
     #[test]
-    fn addresses_exclude_sensitive_url_parts_and_legacy_totals() -> Result<()> {
-        let mut day: Day = serde_json::from_str(r#"{"proxy":{"test.exe":{"upload":200,"download":300}},"direct":{}}"#)?;
+    fn addresses_exclude_sensitive_url_parts_and_prior_totals() -> Result<()> {
+        let mut day = Day::default();
+        day.proxy.insert("test.exe".into(), bytes(200, 300));
         let mut counter = Counter::default();
         counter.sample(vec![], Usage::default(), &mut day);
         let mut flows = sample(7, 9);
@@ -570,15 +610,17 @@ mod tests {
     }
 
     #[test]
-    fn restored_gap_and_old_ledger_remain_separate() -> Result<()> {
-        let mut d: Day = serde_json::from_str(r#"{"proxy":{},"direct":{},"unclassified":{"upload":8,"download":2}}"#)?;
+    fn restored_gap_and_new_usage_remain_separate() {
+        let mut d = Day {
+            unclassified: bytes(8, 2),
+            ..Day::default()
+        };
         let mut c = Counter::default();
         c.sample(sample(77, 12), bytes(3000, 4000), &mut d);
         c.sample(sample(78, 13), bytes(3002, 4005), &mut d);
         assert_eq!(d.unclassified, bytes(8, 5));
         assert_eq!(d.proxy["test.exe"], bytes(1, 1));
         assert_eq!(d.direct["test.exe"], bytes(1, 1));
-        Ok(())
     }
 
     #[cfg(not(feature = "verge-dev"))]
@@ -648,29 +690,25 @@ mod tests {
     fn daily_deltas_and_restore() -> Result<()> {
         let dir = std::env::temp_dir().join(format!("traffic-test-{}", nanoid::nanoid!()));
         std::fs::create_dir(&dir)?;
-        let mut ledger = Ledger::default();
+        let mut ledger = Ledger::open(&dir)?;
         let day1 = "2026-12-10";
         let day2 = "2026-12-11";
         ledger.record(
-            &dir,
             day1.into(),
             sample(10, 15),
             Usage {
                 upload: 20,
                 download: 30,
             },
-            true,
         )?;
         assert!(ledger.day.proxy.is_empty());
         ledger.record(
-            &dir,
             day1.into(),
             sample(20, 18),
             Usage {
                 upload: 40,
                 download: 36,
             },
-            true,
         )?;
         assert_eq!(
             ledger.day.proxy["test.exe"],
@@ -686,44 +724,43 @@ mod tests {
         );
         assert_eq!(ledger.day.direct_hosts, ledger.day.proxy_hosts);
         ledger.record(
-            &dir,
             day2.into(),
             sample(21, 22),
             Usage {
                 upload: 42,
                 download: 44,
             },
-            true,
         )?;
         assert_eq!(ledger.day.proxy["test.exe"], Usage { upload: 1, download: 4 });
-        let mut restored = Ledger::default();
+        ledger.flush()?;
+        drop(ledger);
+        let mut restored = Ledger::open(&dir)?;
         restored.record(
-            &dir,
             day2.into(),
             sample(50, 66),
             Usage {
                 upload: 100,
                 download: 132,
             },
-            true,
         )?;
         restored.record(
-            &dir,
             day2.into(),
             sample(2, 70),
             Usage {
                 upload: 104,
                 download: 140,
             },
-            true,
         )?;
         assert_eq!(restored.day.proxy["test.exe"], Usage { upload: 3, download: 8 });
         assert_eq!(
             restored.day.proxy_hosts["test.exe"]["example.org"],
             restored.day.proxy["test.exe"]
         );
-        std::fs::remove_file(dir.join(format!("{day1}.json")))?;
-        std::fs::remove_file(dir.join(format!("{day2}.json")))?;
+        restored.flush()?;
+        assert!(restored.store.read(day2)? == restored.day);
+        assert_eq!(restored.store.read(day1)?.proxy["test.exe"], bytes(10, 3));
+        drop(restored);
+        std::fs::remove_file(dir.join("traffic.db"))?;
         std::fs::remove_dir(dir)?;
         Ok(())
     }

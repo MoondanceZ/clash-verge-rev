@@ -147,6 +147,7 @@ objc2-app-kit = { version = "0.3.2", features = [
 [target.'cfg(windows)'.dependencies]
 deelevate = { workspace = true }
 runas = "=1.2.0"
+rusqlite = { version = "0.37.0", features = ["bundled"] }
 winreg = "0.56.0"
 windows-service = "0.8.1"
 windows = { version = "0.62.2", features = ["Win32_Globalization"] }

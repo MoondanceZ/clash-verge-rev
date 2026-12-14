@@ -101,19 +101,15 @@ export function TrafficDashboard({
             (days[key] && key !== current)
           )
             continue
-          const entry = (await read(key)) as RecordDay | Day | undefined
-          if (entry)
-            days[key] =
-              'proxy' in entry && 'direct' in entry
-                ? (entry as RecordDay)
-                : { proxy: entry as Day, direct: {} }
+          const entry = (await read(key)) as RecordDay | undefined
+          if (entry) days[key] = entry
         }
         if (disposed) return
         setStatus(state)
         setData({ ...days })
         setIssue('')
       } catch {
-        if (!disposed) setIssue('无法读取本机统计文件')
+        if (!disposed) setIssue('无法读取本机流量统计')
       } finally {
         if (!disposed) {
           setNow(Date.now())
