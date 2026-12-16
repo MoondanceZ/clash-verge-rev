@@ -15,6 +15,8 @@ pub mod runstate;
 pub mod service;
 pub mod sysopt;
 pub mod timer;
+#[cfg(windows)]
+pub mod traffic;
 pub mod tray;
 pub mod updater;
 pub mod validate;

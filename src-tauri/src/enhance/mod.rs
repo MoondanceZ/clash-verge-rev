@@ -16,6 +16,8 @@ use clash_verge_config_render::{
 };
 use parking_lot::Mutex;
 use serde_yaml_ng::Mapping;
+#[cfg(windows)]
+use serde_yaml_ng::Value;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tokio::fs;
@@ -271,6 +273,29 @@ pub async fn render_runtime_config(
     )
     .await;
     notify_discarded_keys(discarded_keys);
+    #[cfg(windows)]
+    let config = with_traffic_process_default(config);
 
     Ok((config, exists_keys, logs, dns_override))
+}
+
+#[cfg(windows)]
+fn with_traffic_process_default(mut config: Mapping) -> Mapping {
+    config
+        .entry(Value::from("find-process-mode"))
+        .or_insert(Value::from("always"));
+    config
+}
+
+#[cfg(all(test, windows))]
+#[test]
+fn traffic_process_lookup_respects_profile() {
+    let key = Value::from("find-process-mode");
+    let mut config = with_traffic_process_default(Mapping::new());
+    assert_eq!(config.get(&key), Some(&Value::from("always")));
+    for mode in ["off", "strict", "always"] {
+        config.insert(key.clone(), Value::from(mode));
+        config = with_traffic_process_default(config);
+        assert_eq!(config.get(&key), Some(&Value::from(mode)));
+    }
 }

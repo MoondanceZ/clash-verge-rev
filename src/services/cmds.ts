@@ -444,6 +444,10 @@ export const getRuntimeState = async () => {
   return commands.getRuntimeState()
 }
 
+export const readTrafficHistory = async (name: string) => {
+  return commands.readTrafficHistory(name)
+}
+
 export const getPendingFailures = async () => {
   return commands.getPendingFailures()
 }

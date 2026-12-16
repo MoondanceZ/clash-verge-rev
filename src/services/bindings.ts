@@ -39,6 +39,8 @@ export const commands = {
   /**  Returns one coherent core/service snapshot instead of independently refreshed state. */
   getRuntimeState: () =>
     __TAURI_INVOKE<RunStateView_Serialize>('get_runtime_state'),
+  readTrafficHistory: (name: string) =>
+    __TAURI_INVOKE<TrafficSnapshot>('read_traffic_history', { name }),
   getPendingFailures: () =>
     __TAURI_INVOKE<PendingFailure[]>('get_pending_failures'),
   getSidecarFailure: () =>
@@ -1089,6 +1091,8 @@ export type ToggleableProxyPort = {
   enabled: boolean
   port: number
 }
+
+export type TrafficSnapshot = JsonValue
 
 export type UnlockItem = UnlockItem_Serialize | UnlockItem_Deserialize
 
